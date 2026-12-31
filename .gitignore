@@ -1,0 +1,10 @@
+venv/
+config.json
+config.bad.json
+config.tmp
+data/
+demos/*
+!demos/README.txt
+__pycache__/
+CLAUDE.md
+.claude/

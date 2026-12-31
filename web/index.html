@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Demo Lab</title>
+<link rel="icon" href="/web/icon.png">
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<aside>
+  <div class="logo"><img src="/web/icon.png" alt="" width="28" height="28">Demo Lab</div>
+  <nav id="tabs">
+    <button data-tab="home">Обзор</button>
+    <button data-tab="patterns">Паттерны</button>
+    <button data-tab="micro">Микра</button>
+    <button data-tab="maps">Карты</button>
+    <button data-tab="map">Места</button>
+    <button data-tab="matches">Матчи</button>
+    <button data-tab="lab">Проверка формул</button>
+    <button data-tab="settings">Настройки</button>
+  </nav>
+  <div class="foot">
+    <button id="pick">Добавить демки</button>
+    <button id="export" class="main" title="Скачать всю стату одним файлом, чтобы скинуть Claude" hidden>Файл для Claude</button>
+    <input id="file" type="file" multiple accept=".dem,.zst,.gz,.bz2" hidden>
+  </div>
+</aside>
+<section>
+  <div id="busy" hidden></div>
+  <div id="update" hidden></div>
+  <div id="filters">
+    <label>Игрок <select id="player"></select></label>
+    <button id="me" hidden>Это я</button>
+    <label id="mapbox">Карта <select id="mapsel"></select></label>
+    <label id="lastbox">Матчи <select id="last">
+      <option value="">все</option><option value="5">последние 5</option><option value="10">последние 10</option><option value="20">последние 20</option>
+    </select></label>
+    <span id="rough"></span>
+  </div>
+  <main id="view"></main>
+</section>
+<div id="tip" hidden></div>
+<div id="drop" hidden>Отпускай, разберу 🔍</div>
+<dialog id="replay" aria-label="Просмотр раунда"></dialog>
+<script src="/web/app.js"></script>
+<script src="/web/replay.js"></script>
+</body>
+</html>

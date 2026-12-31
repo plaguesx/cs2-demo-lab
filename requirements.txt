@@ -1,0 +1,7 @@
+demoparser2>=0.42
+flask>=3.0
+numpy
+pandas
+scipy
+zstandard
+pywebview>=6.0

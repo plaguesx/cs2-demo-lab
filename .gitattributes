@@ -1,0 +1,2 @@
+# cmd не понимает start.bat с концами строк LF
+*.bat text eol=crlf
