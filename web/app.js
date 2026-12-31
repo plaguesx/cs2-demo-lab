@@ -242,12 +242,81 @@ function matchPage(M) {
       h("div", { class: "scroll" }, h("table", {}, h("tr", {}, ["Показатель", "В этом матче", "Обычно", "Место из 10", "Примеров"].map(x => h("th", {}, x))),
         M.micro.map(q => h("tr", {}, h("td", {}, q.name), h("td", {}, h("b", {}, `${fmt(q.me, q.digits)} ${q.unit}`)), h("td", { class: "soft" }, q.usual === null ? "–" : `${fmt(q.usual, q.digits)} ${q.unit}`),
           h("td", {}, q.neutral ? h("span", { class: "soft" }, "для сведения") : q.rank === null ? h("span", { class: "soft" }, "мало данных") : fmt(q.rank, 0)), h("td", { class: "soft" }, q.n)))))] : h("p", { class: "soft" }, "Прицел не посчитан: в демке мало кадров."),
+    aimBlock(M),
     h("h2", {}, "Позиции: где умер и где убил"),
     h("p", { class: "note" }, `Смертей ${D.length}. Разменяли: ${many(D, f => f.traded)}. Когда ваших было больше: ${many(D, f => f.who && f.alive[0] > f.alive[1])}. Первая смерть раунда: ${many(D, f => f.opening)}. «Смотреть» покажет момент на карте.`),
     list,
     h("h2", {}, "Игроки"),
     h("div", { class: "scroll" }, h("table", {}, h("tr", {}, ["Ник", M.room && "Уровень", "У/С/А", "K/D", "ADR", "KAST", "Первые К/С"].filter(Boolean).map(x => h("th", {}, x))), team(true, "Твоя команда"), team(false, "Соперники"))),
   ].flat(Infinity).filter(Boolean);
+}
+
+// ---------- кривая наводки: как прицел шёл к голове перед первой пулей ----------
+function aimCurve(q) {
+  const W = 330, H = 170, L = 30, B = 22, T = 10, from = -32, to = 16, top = 8, zero = 32;                 // zero: номер кадра с первой пулей
+  const d = q.x.map((x, i) => Math.hypot(x, q.y[i]) / 100), head = Math.atan(4.5 / 39.37 / Math.max(q.dist, 1)) * 180 / Math.PI;
+  const X = t => L + (t - from) / (to - from) * (W - L - 8), Y = v => T + (1 - Math.min(v, top) / top) * (H - T - B);
+  const way = (a, b, f) => d.slice(a, b).map((_, i) => (i ? "L" : "M") + f(i + a).map(z => z.toFixed(1)).join(" ")).join("");
+  const s = h("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Прицел мимо головы: ${fmt(d[zero], 1)}° в первую пулю` });
+  s.append(h("rect", { x: L, width: W - L - 8, y: Y(head), height: Y(0) - Y(head), fill: "#0aac23", opacity: .35 }));
+  for (const v of [0, 2, 4, 6, 8]) s.append(h("line", { x1: L, x2: W - 8, y1: Y(v), y2: Y(v), stroke: "#303030" }), h("text", { x: L - 6, y: Y(v) + 4, "text-anchor": "end" }, v + "°"));
+  for (const [t, name] of [[-26, "−0,4 с"], [-13, "−0,2"], [0, "пуля"], [13, "+0,2"]]) s.append(h("text", { x: X(t), y: H - 5, "text-anchor": "middle" }, name));
+  s.append(h("line", { x1: X(0), x2: X(0), y1: T, y2: Y(0), stroke: "#777", "stroke-dasharray": "3 3" }));
+  const at = i => [X(i - zero), Y(d[i])];
+  s.append(h("path", { d: way(zero, d.length, at), fill: "none", stroke: "#338ced", opacity: .35, "stroke-width": 2 }), h("path", { d: way(0, zero + 1, at), fill: "none", stroke: "#338ced", "stroke-width": 2.5 }));
+  if (q.slip) s.append(h("circle", { cx: X(q.slip[1]), cy: Y(q.slip[3]), r: 5, fill: "none", stroke: "#eb6263", "stroke-width": 2 }));
+  s.append(h("circle", { cx: X(0), cy: Y(d[zero]), r: 5, fill: "#efefef" }));
+  q.hits.filter(t => d[zero + t] !== undefined).forEach(t => s.append(h("circle", { cx: X(t), cy: Y(d[zero + t]), r: 3.5, fill: "#53c556" })));
+  // путь прицела вокруг головы: голова в центре, край поля = 5 градусов
+  const Z = 170, k = Z / 10, c = v => Math.max(5, Math.min(Z - 5, Z / 2 + v / 100 * k)), p = i => [c(q.x[i]), c(-q.y[i])], field = h("svg", { viewBox: `0 0 ${Z} ${Z}`, role: "img", "aria-label": "Путь прицела вокруг головы" });
+  field.append(h("rect", { width: Z, height: Z, rx: 8, fill: "#101010" }), h("circle", { cx: Z / 2, cy: Z / 2, r: Math.max(head * k, 2.5), fill: "#0aac23", opacity: .6 }), h("path", { d: way(0, zero + 1, p), fill: "none", stroke: "#338ced", "stroke-width": 2 }),
+    h("circle", { cx: p(0)[0], cy: p(0)[1], r: 3, fill: "#338ced" }), h("circle", { cx: p(zero)[0], cy: p(zero)[1], r: 5, fill: "#efefef" }));
+  return h("div", { class: "aimcurve" }, s, field);
+}
+function slipText(q) {
+  if (!q.slip) return null;
+  const [, , was, now, mouse, step, foe] = q.slip, max = Math.max(mouse, step, foe);
+  const why = max < .6 * (now - was) ? "всего понемногу" : max === mouse ? "увёл мышкой" : max === foe ? "враг сдвинулся" : "ты сам шагнул";
+  return `Прицел был в ${fmt(was, 1)}° от головы и отъехал до ${fmt(now, 1)}°: ${why}.`;
+}
+function aimBlock(M) {
+  const box = h("div", {}, h("p", { class: "soft" }, "Загружаю…")), key = M.match.id + S.player;
+  const show = Q => {
+    if (!Q) return box.replaceChildren(h("p", { class: "soft" }, "Этот матч разобран старой версией. Кривые появятся, когда демка пересчитается."));
+    const F = Q.filter(q => S.aim === "all" || q.won !== null), btn = (v, t) => h("button", { "data-k": "c:" + v, "aria-pressed": String((S.aim || "end") === v), onclick: () => { S.aim = v; show(Q); refocus("c:" + v); } }, t);
+    box.replaceChildren(h("div", { class: "row" }, btn("end", "С киллом или смертью"), btn("all", `Все (${Q.length})`)),
+      F.length ? h("div", { class: "grid" }, F.map(q => h("div", { class: "card" }, h("p", {}, h("b", {}, `Раунд ${q.round}`), h("span", { class: "soft" }, `, ${q.gun}, ${fmt(q.dist, 0)} м, `), h("span", { class: q.won === null ? "soft" : q.won ? "up" : "down" }, q.won === null ? `разошлись с ${q.who}` : q.won ? `убил ${q.who}` : `тебя убил ${q.who}`)),
+        aimCurve(q), h("p", { class: "soft" }, `Первая пуля мимо головы на ${fmt(Math.hypot(q.x[32], q.y[32]) / 100, 1)}°. `, slipText(q)), h("div", { style: "margin-top:8px" }, momentButton(q, "Смотреть"))))) : h("p", { class: "soft" }, "Таких дуэлей не нашлось."));
+  };
+  if (S.C?.key === key) show(S.C.rows);
+  else json("/api/aim?" + new URLSearchParams({ id: M.match.id, player: S.player })).then(rows => { S.C = { key, rows }; show(rows); }).catch(e => { console.error(e); box.replaceChildren(h("p", { class: "soft" }, "Не получилось загрузить.")); });
+  return [h("h2", {}, "Кривая наводки"), h("p", { class: "note" }, "Слева: на сколько градусов прицел мимо головы за полсекунды до первой пули. Зелёная полоса: прицел на голове. Белая точка: первая пуля, зелёные: попадания, бледное: уже спрей. Красный кружок: прицел был у головы и отъехал. Справа: путь прицела, голова в центре."), box];
+}
+
+// ---------- задержка картинки и что дала настройка сети ----------
+function netBlock() {
+  const N = S.R.net, own = S.R.saved === S.player;
+  if (!N) return [h("h2", {}, "Задержка картинки"), h("p", { class: "note" }, "Пока не посчитана: нужны матчи, разобранные новой версией программы.")];
+  const ms = v => `${Math.round(v)} мс`, C = N.change, msg = h("p", { class: "down", role: "alert" });
+  const mark = async when => {
+    const r = await fetch("/api/settings", { ...POST, body: JSON.stringify({ net_change: when }) }).catch(() => null);
+    if (r?.ok) refresh(); else msg.textContent = "Не получилось сохранить.";
+  };
+  const now = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16), date = h("input", { type: "datetime-local", "aria-label": "Когда поменял настройку", value: C ? C.at.replace(" ", "T") : now, max: now });
+  const move = (q, f, digits) => q.after === null ? "–" : q.p === null ? "мало матчей" : q.p < (f === ms ? .05 : .025) ? h("b", { class: q.after < q.before ? "up" : "down" }, `${q.after < q.before ? "меньше" : "больше"} на ${f(Math.abs(q.after - q.before))}`) : h("span", { class: "soft" }, "разницу пока не видно");
+  const row = (name, q, f) => h("tr", {}, h("td", { class: "wrap" }, name), h("td", {}, q.before === null ? "–" : f(q.before)), h("td", {}, q.after === null ? "–" : f(q.after)), h("td", {}, move(q, f)));
+  return [
+    h("h2", {}, "Задержка картинки"),
+    h("p", { class: "note" }, "На сколько позже ты видишь врага, чем он там был на самом деле. Сюда входят пинг, сглаживание движений и буфер сети. Попадания сервер засчитывает с учётом этого, но враг из-за угла увидит тебя раньше. Меряется по твоим попаданиям в движущихся врагов, в одном матче может ошибаться миллисекунд на 30."),
+    h("div", { class: "tiles" }, h("div", { class: "tile" }, h("b", {}, ms(N.mine)), h("span", {}, "ты, обычно")), N.others !== null && h("div", { class: "tile" }, h("b", {}, ms(N.others)), h("span", {}, "остальные игроки твоих матчей"))),
+    h("div", { class: "card", style: "margin-top:12px;max-width:760px" }, h("h3", {}, "Последние матчи: синим ты, серым остальные"), chart(N.points.slice(-40), 0, " мс")),
+    own && h("div", { class: "card", style: "margin-top:12px;max-width:760px" }, h("h3", {}, "Что дала настройка"),
+      h("p", { class: "soft" }, "В CS2: Настройки → Игра → Buffering to smooth over packet loss / jitter. Каждый пакет добавляет около 16 мс. None: задержка меньше всего, но на плохом интернете враги могут дёргаться. Поменял? Отметь когда, и программа сравнит матчи, которые начались до и после."),
+      h("div", { class: "row", style: "margin-top:10px" }, date, h("button", { onclick: () => date.value ? mark(date.value) : date.focus() }, C ? "Изменить дату" : "Отметить"), C && h("button", { onclick: () => mark("") }, "Убрать отметку")), msg,
+      C && h("div", { class: "scroll" }, h("table", {}, h("tr", {}, ["", `До (матчей: ${C.old})`, `После (матчей: ${C.new})`, "Вывод"].map(x => h("th", {}, x))), row("Задержка", C, ms), C.aim.map(q => row(q.name, q, v => fmt(v, q.digits) + q.unit)))),
+      C && h("p", { class: "soft", style: "margin-top:8px" }, C.new < C.few ? `Сыграй ещё матчей: ${C.few - C.new}. Потом появится первый вывод, а надёжнее смотреть после 10.` : C.p !== null && (C.p < .05 ? "Настоящее изменение, скорее всего, " : "Если изменение и есть, то оно ") + `от ${Math.round(C.lo)} до ${Math.round(C.hi)} мс (минус = задержка стала меньше).`,
+        " Наводка могла поменяться и от тренировок, а не только от настройки.")),
+  ];
 }
 
 // ---------- график: ты против остальных в каждом матче ----------
@@ -302,7 +371,7 @@ function missingGames(games) {
     h("div", { class: "list" }, h("span", {}, `Не скачано ${lost.length} из ${games.length}. Открой комнату и нажми Watch Demo: дальше программа сама.`), copy),
     old > 0 && h("p", { class: "soft" }, `Старше месяца: ${old}. FACEIT мог их уже удалить.`),
     h("div", { class: "tall" }, lost.map(m => h("div", { class: "list" },
-      h("span", {}, m.finished ? when(m.finished) : "без даты", " ", m.won !== null && h("span", { class: m.won ? "up" : "down" }, m.won ? "победа" : "проигрыш"), h("span", { class: "soft" }, " " + m.name, m.old && ", старше месяца")),
+      h("span", {}, m.started || m.finished ? when(m.started || m.finished) : "без даты", " ", m.won !== null && h("span", { class: m.won ? "up" : "down" }, m.won ? "победа" : "проигрыш"), h("span", { class: "soft" }, " " + m.name, m.old && ", старше месяца")),
       h("a", { href: m.url, target: "_blank", rel: "noreferrer", onclick: e => open(e, m) }, S.opened.has(m.id) ? "Открыто" : "Открыть комнату")))),
   ];
 }
@@ -352,6 +421,45 @@ function patternsPage(P) {
 }
 
 // ---------- вкладки ----------
+// ---------- ты рядом с профи ----------
+function prosPage(V) {
+  const soft = t => [h("p", { class: "note", style: "margin-top:24px" }, t)];
+  if (V.stale) return soft("Формулы поменялись, а цифры профи ещё по старым. Сравнение вернётся в следующем обновлении.");
+  if (!V.n) return soft("Эти матчи разобраны старой версией программы, сравнивать их с профи нельзя. Положи демки в папку demos: они пересчитаются.");
+  const val = (v, r) => v ? fmt(v[0], r.digits) + (r.unit === "%" || r.unit === "°" ? "" : " ") + r.unit : "–";
+  const names = q => q.length > 1 ? q.slice(0, -1).join(", ") + " и " + q.at(-1) : q[0];
+  const card = (r, bad) => {
+    const lo = v => fmt(v, r.digits), seen = V.pros.filter((_, i) => r.pros[i]?.sure).map(p => p.name), all = r.pros.filter(Boolean).map(c => c.v[0]);
+    return h("div", { class: "card ins " + (bad ? "bad" : "good") }, h("i", {}, bad ? "−" : "+"), h("div", {}, h("h3", {}, r.name),
+      h("p", {}, `У тебя ${val(r.me, r)}, у них ${lo(Math.min(...all)) === lo(Math.max(...all)) ? "" : `от ${lo(Math.min(...all))} до `}${val([Math.max(...all)], r)}.`), h("p", { class: "soft" }, r.hint), h("p", { class: "conf" }, `Видно против: ${names(seen)}`)));
+  };
+  const pick = c => V.rows.filter(r => r.clear === c).sort((a, b) => a.p - b.p), down = pick("down"), up = pick("up");
+  const head = t => h("div", { class: "metric pro head" }, h("b", {}, t), h("span", { class: "v" }, "ты"), V.pros.map(p => h("span", { class: "v" }, p.name)), h("span"));
+  const range = (v, r) => v && v[1] !== null ? `${fmt(v[1], r.digits)}–${fmt(v[2], r.digits)}` : "мало матчей";
+  const line = r => {
+    const id = "v:" + r.key, on = S.open === id, cells = r.pros.map(c => c?.v ? c : c && { v: c });
+    const people = [["Ты", r.me, V.n], ...V.pros.map((p, i) => [p.name, cells[i]?.v, p.n])];
+    return [h("button", { class: "metric pro", "data-k": id, "aria-expanded": String(on), onclick: () => { S.open = on ? null : id; draw(); } },
+      h("span", {}, r.name, h("small", {}, r.hint)), h("b", { class: "v " + (r.clear || "") }, val(r.me, r)),
+      cells.map(c => h("span", { class: "v" + (c?.sure ? "" : " soft") }, val(c?.v, r))), h("span", { class: "soft" }, on ? "▴" : "▾")),
+      on && h("div", { class: "open" }, h("table", {}, h("tr", {}, ["Кто", "В среднем", "Разброс", "Матчей", r.me.length > 3 && "Примеров"].filter(Boolean).map(x => h("th", {}, x))),
+        people.map(([who, v, n]) => h("tr", {}, h("td", {}, who), h("td", {}, val(v, r)), h("td", {}, range(v, r)), h("td", {}, n), r.me.length > 3 && h("td", {}, v ? v[3] : 0)))),
+        h("p", { class: "soft", style: "margin-top:8px" }, "Разброс: куда среднее попало бы в 9 случаях из 10, если бы матчи выпали другие."))];
+  };
+  return [
+    h("p", { class: "note", style: "margin-top:18px" }, `Твои ${V.n === 1 ? "цифры за 1 матч" : `матчи: ${V.n}`}. У профи: ${V.pros.map(p => `${p.name} ${p.n}`).join(", ")}. Их матчей мало и они удачные, поэтому это ориентир, а не рейтинг.`
+      + (V.old ? ` Не вошло твоих матчей, разобранных старой версией: ${V.old}.` : "") + (S.map ? " Карта выбрана только для тебя: у профи тут все карты." : "")),
+    h("h2", {}, "Где разрыв точно есть"),
+    !down.length && h("p", { class: "note" }, V.n < 20 ? "Пока не видно: на таком числе матчей разницу не отличить от случайности." : "Уверенно ни в чём не видно."),
+    down.length > 0 && h("div", { class: "grid" }, down.map(r => card(r, true))),
+    up.length > 0 && [h("h2", {}, "Где ты лучше"), h("div", { class: "grid" }, up.map(r => card(r, false)))],
+    h("h2", {}, "Микра"), h("p", { class: "note" }, "Белым: разница с этим игроком видна уверенно. Серым: пока не отличить от случайности. Цветом твоя цифра, если разница видна хотя бы с двумя. Нажми на строку: увидишь разброс и число примеров. molodoy чаще играет с AWP, поэтому винтовочных примеров у него меньше."),
+    [...new Set(V.rows.map(r => r.group))].map(g => h("div", { class: "block" }, head(g), V.rows.filter(r => r.group === g).map(line))),
+    h("h2", {}, "Результат"), h("p", { class: "note" }, `Напрямую не сравнить: соперники разные. ${V.elo ? `У тебя в среднем ${V.elo} эло, у` : "У"} профи ${[...new Set(V.pros.map(p => p.elo))].sort().join("–")}.`),
+    h("div", { class: "block" }, head("За матч"), V.base.map(line)),
+  ].flat(Infinity).filter(Boolean);
+}
+
 const VIEWS = {
   home() {
     const { summary: s, insights, matches, n, min_demos } = S.R;
@@ -393,6 +501,14 @@ const VIEWS = {
     return body;
   },
 
+  pros() {
+    const ask = [S.player, S.map, S.last, S.R.matches.map(m => m.id + m.date)].join(), body = h("div", {}, h("p", { class: "soft", style: "margin-top:24px" }, "Считаю…"));
+    if (S.V?.ask === ask) { body.replaceChildren(...prosPage(S.V)); return body; }
+    json("/api/pros?" + new URLSearchParams({ player: S.player, map: S.map, last: S.last })).then(V => { V.ask = ask; S.V = V; if (body.isConnected) body.replaceChildren(...prosPage(V)); })
+      .catch(e => { console.error(e); failed(body, draw); });
+    return body;
+  },
+
   match() {
     const ask = S.match + S.player, box = h("div", {}), body = h("div", {}, h("p", { class: "soft", style: "margin-top:24px" }, "Загружаю…"));
     let shown = null;
@@ -421,6 +537,7 @@ const VIEWS = {
         }))),
       h("h2", {}, "Спрей по пулям"), h("p", { class: "note" }, "Сколько процентов пуль попадает по номеру в очереди. Только винтовки и только когда враг виден."), sprayChart(S.R.spray),
       h("h2", {}, "Как ты умираешь: стрельба"), h("p", { class: "note" }, "«Как у всех»: разница слишком мала, чтобы влиять на игру. «Пока неясно»: матчей не хватает, чтобы отличить её от случайности."), habitTable("micro"),
+      netBlock(),
     ];
   },
 

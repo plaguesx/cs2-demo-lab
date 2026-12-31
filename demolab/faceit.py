@@ -87,7 +87,7 @@ def sync(key, steam_id):
         for x in items:
             mine = next((f for f, t in (x.get("teams") or {}).items() if any(p.get("player_id") == pid for p in t.get("players") or [])), None)
             win = (x.get("results") or {}).get("winner")
-            out.append(dict(id=x["match_id"], finished=x.get("finished_at"), won=None if not win or not mine else win == mine,
+            out.append(dict(id=x["match_id"], started=x.get("started_at"), finished=x.get("finished_at"), won=None if not win or not mine else win == mine,
                             name=x.get("competition_name") or "", url=f"https://www.faceit.com/en/cs2/room/{urllib.parse.quote(x['match_id'])}"))
         enough = len(out) >= GAMES and (out[-1]["finished"] or 0) < now - DAYS * 86400
         if len(items) < 100 or enough:

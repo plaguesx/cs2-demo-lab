@@ -6,7 +6,7 @@
 import hashlib, http.client, json, os, re, shutil, urllib.error, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 
-VERSION = "1.0.0"                            # подними перед релизом: тег на GitHub должен быть таким же, с буквой v
+VERSION = "1.1.0"                            # подними перед релизом: тег на GitHub должен быть таким же, с буквой v
 REPO = "plaguesx/cs2-demo-lab"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 FILES = f"https://github.com/{REPO}/releases/download/"

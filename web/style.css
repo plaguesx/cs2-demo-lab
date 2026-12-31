@@ -88,8 +88,12 @@ code{background:#262626;border-radius:6px;padding:2px 6px;font-family:Consolas,m
 .metric .v{text-align:right;font-variant-numeric:tabular-nums}
 .metric.head{color:var(--soft);font-size:13px;cursor:default}
 .metric.head:hover{background:none}
+.metric.pro{grid-template-columns:minmax(0,1fr) repeat(4,96px) 20px}
+.metric.pro .v small{font-size:12px}
 .block{background:var(--card);border-radius:12px;overflow:hidden;margin-bottom:14px}
 .block>:last-child{border-bottom:0}
+.aimcurve{display:grid;grid-template-columns:minmax(0,1.94fr) minmax(0,1fr);gap:10px;margin:8px 0}
+.aimcurve svg{width:100%;height:auto;display:block}.aimcurve text{font-size:11px}
 .open{padding:12px 16px 18px;border-bottom:1px solid var(--line)}
 .strip{position:relative;height:6px;border-radius:3px;background:var(--line)}
 .strip i{position:absolute;top:-4px;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:var(--ink);border:3px solid var(--card)}
@@ -111,6 +115,8 @@ label.check{display:flex;gap:10px;align-items:center;margin:8px 0}
   section{padding:14px 14px 60px}
   .metric{grid-template-columns:minmax(0,1fr) 70px 70px 80px;gap:8px}
   .metric>:nth-child(5){display:none}
+  .metric.pro{grid-template-columns:repeat(4,1fr);gap:6px}
+  .metric.pro>:first-child{grid-column:1/-1}.metric.pro>:nth-child(5){display:block}.metric.pro>:nth-child(6){display:none}
 }
 .tall{max-height:340px;overflow-y:auto;padding-right:10px}
 .mapwrap td,.mapwrap th{padding-left:9px;padding-right:9px}

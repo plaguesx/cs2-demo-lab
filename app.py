@@ -4,6 +4,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 from demolab import update
 
 ROOT = Path(__file__).resolve().parent
@@ -13,7 +14,7 @@ if __name__ == "__main__" and update.repair(ROOT):           # обновлен�
 try:
     from flask import Flask, Response, abort, jsonify, request, send_from_directory
     from werkzeug.serving import make_server
-    from demolab import chance, duels, export, faceit, parse, patterns, replay
+    from demolab import chance, curve, duels, export, faceit, parse, patterns, pros, replay
     from demolab.shortcut import APP_ID
 except ImportError as e:                                     # под pythonw нет консоли: без этого окна программа молча бы не открылась
     if __name__ == "__main__" and sys.platform == "win32":
@@ -249,13 +250,14 @@ def watcher():
 
 # ---------- FACEIT ----------
 def fix_dates(ms):
-    """Ставит настоящие даты матчам, которые нашлись в списке FACEIT."""
-    known = {x["id"]: x["finished"] for x in (fc["data"] or {}).get("matches", []) if x.get("finished")}
+    """Ставит матчам, которые нашлись в списке FACEIT, время начала: как на сайте. До версии 1.1 ставили время конца, такие даты исправляем."""
+    text = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")  # noqa: E731
+    known = {x["id"]: x for x in (fc["data"] or {}).get("matches", []) if x.get("started")}
     changed = []
     for m in ms:
         t = next((known[i] for i in (faceit.match_id(f) for f, _ in m["files"]) if i in known), None)
-        if t and not m.get("date_exact"):
-            m.update(date=datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M"), date_exact=True)
+        if t and (not m.get("date_exact") or t.get("finished") and m["date"] == text(t["finished"]) != text(t["started"])):
+            m.update(date=text(t["started"]), date_exact=True)
             changed.append(m)
     return changed
 
@@ -454,7 +456,9 @@ def get_report():
     if sid not in (x["id"] for x in players):                # выбрали из разбора матча, а в список он не поместился
         players.append(dict(id=sid, name=names[sid], n=count[sid]))
     rooms = {m["id"]: dict(r, levels=None, room=room_id(m)) for m in ms if (r := room_view(m, sid))}
-    return jsonify(**make_report(sid, ms), rooms=rooms, elo_log=elo_view(sid), player=sid, saved=config().get("player"), players=players, maps=maps, faceit=faceit_view(),
+    # задержку считаем по всем матчам: фильтр «последние 5» спрятал бы, что было до смены настройки
+    net = curve.net([m for m in every() if sid in m["players"]], sid, config().get("net_change") if sid == config().get("player") else None)
+    return jsonify(**make_report(sid, ms), net=net, rooms=rooms, elo_log=elo_view(sid), player=sid, saved=config().get("player"), players=players, maps=maps, faceit=faceit_view(),
                    old=sum(m["version"] != parse.VERSION for m in every()))
 
 
@@ -494,6 +498,14 @@ def get_patterns():
     return jsonify(find_patterns(sid, ms))
 
 
+@app.get("/api/pros")
+def get_pros():
+    """Игрок рядом с профи. Их цифры зашиты в программу и с матчами из data не смешиваются."""
+    sid, ms, *_ = chosen()
+    foes = [r["elo"][1] for m in ms if (r := room_view(m, sid)) and r["elo"]]
+    return jsonify(pros.view(ms, sid, round(median(foes)) if foes else None))
+
+
 @app.get("/api/map")
 def get_map():
     """Точки смертей и киллов + силуэт карты, собранный из того, где вообще ходили игроки."""
@@ -525,6 +537,15 @@ def get_match():
     room = room_view(m, sid)
     change = next((q for q in elo_view(sid) if q["match"] and q["match"] == room_id(m)), None)
     return jsonify(dict(patterns.match_view(m, sid, [x for x in every() if sid in x["players"]], price), room=room, elo=change))
+
+
+@app.get("/api/aim")
+def get_aim():
+    """Кривые наводки игрока в одном матче."""
+    m, sid = MATCHES.get(request.args.get("id")), request.args.get("player")
+    if not m or sid not in m["players"]:
+        abort(404)
+    return jsonify(curve.view(m, sid, replay.load(REPLAYS, m["id"])))
 
 
 @app.get("/api/replay")
@@ -576,6 +597,12 @@ def set_settings():
         set_config(watch=bool(q["watch"]))
     if "updates" in q:
         set_config(updates=bool(q["updates"]))
+    if "net_change" in q:                                    # когда поменял настройку сети в CS2; пусто = убрать отметку
+        try:
+            when = q["net_change"] and datetime.strptime(str(q["net_change"])[:16].replace("T", " "), "%Y-%m-%d %H:%M").strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            return jsonify(error="Непонятная дата."), 400
+        set_config(net_change=when or None)
     if "add" in q:
         p = Path(str(q["add"]).strip().strip('"'))
         if not p.is_absolute() or not p.is_dir():

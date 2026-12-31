@@ -4,9 +4,9 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 from scipy.signal import butter, sosfiltfilt
-from . import replay
+from . import curve, replay
 
-VERSION = 5          # подними число, если поменял формулы: старые матчи разберутся заново
+VERSION = 6          # подними число, если поменял формулы: старые матчи разберутся заново
 TICK = 64            # тиков в секунду
 UNITS_PER_M = 39.37  # игровых единиц в метре
 
@@ -190,7 +190,7 @@ def _parse(dem, step):
     fire, reload_, bullets = [d[~as_bot(d)] for d in (fire, reload_, bullets)]
 
     step("читаю движения прицела")
-    t = p.parse_ticks(["X", "Y", "Z", "pitch", "yaw", "is_alive", "team_num", "health", "ducking",
+    t = p.parse_ticks(["X", "Y", "Z", "pitch", "yaw", "is_alive", "team_num", "health", "duck_amount",
                        "approximate_spotted_by"])
     t = t[(t.tick >= start) & (t.tick <= last_tick + 5 * TICK)]
     t = t.assign(sid=t.steamid.astype(str))
@@ -218,13 +218,13 @@ def _parse(dem, step):
 
     step("считаю прицел")
     spotted = spotted_table(t, ticks)
-    players = {}
+    players, lines = {}, {}
     for s, g in P.items():
         st = basic_stats(s, kills, deaths, hurt, blind, fire, P, rounds, at, round_of)
         st.update(name=str(name.get(s, s)))
         st["aim"], st["spray"] = {}, None
         if full_rate:
-            st["aim"], st["spray"] = aim_stats(s, g, P, fire, bullets, hurt, kills, live, ticks, spotted, round_of)
+            st["aim"], st["spray"], lines[s], st["lag"] = aim_stats(s, g, P, fire, bullets, hurt, kills, live, ticks, spotted, round_of)
         players[s] = st
 
     cells = set()
@@ -234,6 +234,7 @@ def _parse(dem, step):
         cells |= set(zip((q.X // 48).astype(int), (q.Y // 48).astype(int), (q.Z // 64).astype(int)))
     step("запоминаю движения")
     moves = replay.record(P, ticks, rounds, fire[fire.weapon.isin(GUNS)], lambda name: event(p, name, start), bots)
+    moves["aim"] = lines                                    # кривые наводки большие, поэтому лежат рядом с движениями
     header = p.parse_header()
     return repair(dict(version=VERSION, id=demo_id(dem), map=header.get("map_name", "?"), rounds=rounds,
                 players=players, kills=kills, cells=sorted([int(a), int(b), int(c)] for a, b, c in cells),
@@ -406,14 +407,20 @@ def aim_stats(s, g, P, fire, bullets, hurt, kills, live, ticks, spotted, round_o
                              n=int(calm.sum() // TICK))
 
     # ---------- углы до врагов ----------
-    my_eye = g.Z.values + np.where((g.ducking == True).values, 46, 64)  # noqa: E712
+    my_eye = g.Z.values + 64 - 18 * g.duck_amount.fillna(0).values      # глаза опускаются плавно, пока приседаешь
+
+    h = hurt[(hurt.attacker_steamid == s) & (hurt.attacker_team_num != hurt.user_team_num)]
+    gun = {w[7:] for w in GUNS}
+    hg = h[h.weapon.isin(gun)]
+    lag, lag_n = curve.delay(g, P, hg, ticks)
 
     def miss(e, i, up=62):
-        """На сколько градусов прицел мимо врага e в кадре i: (всего, по высоте). up = высота точки: 62 голова, 45 грудь."""
-        ge = P[e]
-        dx, dy = ge.X.values[i] - g.X.values[i], ge.Y.values[i] - g.Y.values[i]
-        low = 16 if ge.ducking.values[i] == True else 0  # noqa: E712
-        dz = ge.Z.values[i] + up - low - my_eye[i]
+        """На сколько градусов прицел мимо врага e в кадре i: (всего, по высоте). up = высота точки: 62 голова, 45 грудь.
+        Врага берём там, где его видел игрок: из-за сети это на lag тиков раньше."""
+        ge, j = P[e], max(i - lag, 0)
+        dx, dy = ge.X.values[j] - g.X.values[i], ge.Y.values[j] - g.Y.values[i]
+        low = 16 * np.nan_to_num(ge.duck_amount.values[j])
+        dz = ge.Z.values[j] + up - low - my_eye[i]
         dyaw = abs(wrap(np.degrees(np.arctan2(dy, dx)) - g.yaw.values[i]))
         dp = -np.degrees(np.arctan2(dz, np.hypot(dx, dy))) - g.pitch.values[i]
         return float(np.hypot(dyaw, dp)), abs(float(dp)), dyaw
@@ -428,23 +435,30 @@ def aim_stats(s, g, P, fire, bullets, hurt, kills, live, ticks, spotted, round_o
             enemy_seen[e] = on
 
     def aimed(i):
-        """На сколько градусов прицел мимо ближайшего видимого врага в кадре i. 99 = рядом никого не видно (прострел, смок)."""
-        best = 99
+        """На сколько градусов прицел мимо ближайшего видимого врага в кадре i и кто это. 99 = рядом никого не видно (прострел, смок)."""
+        best = 99, None
         for e, on in enemy_seen.items():
             j = np.searchsorted(on, i - 16)
             if j < len(on) and on[j] <= i + 24:
-                best = min(best, miss(e, i, 45)[0], miss(e, i, 62)[0])
+                best = min(best, (min(miss(e, i, 45)[0], miss(e, i, 62)[0]), e), key=lambda q: q[0])
         return best
 
     # то же дрожание и скорость прицела, но только по видимому врагу: прострелы сюда не попадают
-    real = [i for i in ix if aimed(i) <= 10]
+    real = [i for i in ix if aimed(i)[0] <= 10]
     out["shake_seen"] = split([np.sqrt(shake2[i - 16:i + 1].mean()) for i in real])
     out["speed_seen"] = split([speed[i - 3:i + 1].mean() for i in real])
 
-    h = hurt[(hurt.attacker_steamid == s) & (hurt.attacker_team_num != hurt.user_team_num)]
-    gun = {w[7:] for w in GUNS}
-    hg = h[h.weapon.isin(gun)]
     shot_ix = np.searchsorted(ticks, f.tick.values)
+
+    # ---------- кривые наводки: по одной на каждую первую пулю по видимому врагу ----------
+    lines, gun_of = [], dict(zip(shot_ix, f.weapon.values))
+    for i in real:
+        e = aimed(i)[1]
+        q = curve.line(g, P[e], i, lag)
+        if q:
+            r = round_of(ticks[i])
+            hit_at = np.searchsorted(ticks, hg[hg.user_steamid == e].tick.values) - i
+            lines.append(dict(q, foe=e, round=r + 1, tick=int(ticks[i]), gun=gun_of.get(i, "?")[7:], hits=[int(x) for x in hit_at if 0 <= x <= curve.AFTER]))
 
     # ---------- встреча с врагом ----------
     meet = []
@@ -490,7 +504,7 @@ def aim_stats(s, g, P, fire, bullets, hurt, kills, live, ticks, spotted, round_o
     lens, start_hits, late_hits, err, still = [], [], [], [], []
     for b in np.unique(burst):
         w = np.flatnonzero(burst == b)
-        best = aimed(min(ri[w[0]], len(ticks) - 1))
+        best = aimed(min(ri[w[0]], len(ticks) - 1))[0]
         if best > 10:
             continue
         err.append(best)
@@ -527,4 +541,4 @@ def aim_stats(s, g, P, fire, bullets, hurt, kills, live, ticks, spotted, round_o
     out["first_hit"] = split([a for a, _ in won], pct)
     out["finish"] = split([b for a, b in won if a], pct)
     out["comeback"] = split([b for a, b in won if not a], pct)
-    return out, dict(shots=shots.tolist(), hits=hits.tolist())
+    return out, dict(shots=shots.tolist(), hits=hits.tolist()), lines, dict(ticks=lag, n=lag_n)
