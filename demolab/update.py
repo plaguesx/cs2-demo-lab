@@ -6,7 +6,7 @@
 import hashlib, http.client, json, os, re, shutil, urllib.error, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 
-VERSION = "1.1.0"                            # подними перед релизом: тег на GitHub должен быть таким же, с буквой v
+VERSION = "1.2.0"                            # подними перед релизом: тег на GitHub должен быть таким же, с буквой v
 REPO = "plaguesx/cs2-demo-lab"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 FILES = f"https://github.com/{REPO}/releases/download/"
@@ -151,7 +151,7 @@ def install(root, info):
     """Скачать, проверить и подменить файлы. После этого программу надо перезапустить через start.bat."""
     root = Path(root)
     if (root / ".git").exists():
-        raise RuntimeError("Это папка разработчика, её обновляй через git: иначе пропадут твои правки.")
+        raise RuntimeError("Это папка разработчика. Обновляй её через git, иначе пропадут твои правки.")
     if not info.get("url"):
         raise RuntimeError("В этом релизе нет файла для автообновления. Скачай его со страницы релизов.")
     work = root / "data" / "update"

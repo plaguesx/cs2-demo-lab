@@ -46,6 +46,7 @@ def build(matches, sid, errors, found=None, rooms=None, elo=None):
 def short(found):
     """Моменты в файле только номерами матча и раунда."""
     out = dict(found)
+    out.pop("deaths", None)               # те же смерти уже есть в kills
     for name in ("found", "maybe", "often"):
         out[name] = [dict(q, moments=[[m["match"], m["round"]] for m in q["moments"]]) for q in found.get(name, [])]
     return out

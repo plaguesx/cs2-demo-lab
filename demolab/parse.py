@@ -6,7 +6,7 @@ import pandas as pd
 from scipy.signal import butter, sosfiltfilt
 from . import curve, replay
 
-VERSION = 6          # подними число, если поменял формулы: старые матчи разберутся заново
+VERSION = 7          # подними число, если поменял формулы: старые матчи разберутся заново
 TICK = 64            # тиков в секунду
 UNITS_PER_M = 39.37  # игровых единиц в метре
 
@@ -233,12 +233,27 @@ def _parse(dem, step):
         q = g[ok].iloc[::8]
         cells |= set(zip((q.X // 48).astype(int), (q.Y // 48).astype(int), (q.Z // 64).astype(int)))
     step("запоминаю движения")
-    moves = replay.record(P, ticks, rounds, fire[fire.weapon.isin(GUNS)], lambda name: event(p, name, start), bots)
+    moves = replay.record(P, ticks, rounds, fire[fire.weapon.isin(GUNS)], lambda name: event(p, name, start), bots, *extras(p, ticks, rounds))
     moves["aim"] = lines                                    # кривые наводки большие, поэтому лежат рядом с движениями
     header = p.parse_header()
     return repair(dict(version=VERSION, id=demo_id(dem), map=header.get("map_name", "?"), rounds=rounds,
                 players=players, kills=kills, cells=sorted([int(a), int(b), int(c)] for a, b, c in cells),
                 full_rate=bool(full_rate), complete=len(P) >= 10, replay=moves))
+
+
+def extras(p, ticks, rounds):
+    """Оружие, деньги и полёты гранат для просмотра раунда. Нет их в демке: просмотр обойдётся без них."""
+    want = np.concatenate([np.arange(a, b, replay.STEP) for a, b in replay.spans(rounds)])
+    want = np.unique(ticks[np.minimum(np.searchsorted(ticks, want), len(ticks) - 1)])
+    try:
+        gear = p.parse_ticks(replay.GEAR, ticks=want.tolist())
+    except Exception:
+        gear = None
+    try:
+        nades = p.parse_grenades()
+    except Exception:
+        nades = None
+    return gear, nades
 
 
 def repair(m):

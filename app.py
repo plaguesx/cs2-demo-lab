@@ -1,5 +1,5 @@
 """Demo Lab: разбор демок CS2 на своём компьютере. Запуск: ярлык Demo Lab, start.bat или python app.py"""
-import json, logging, os, re, shutil, signal, socket, subprocess, sys, threading, time, urllib.request, webbrowser
+import json, logging, os, re, shutil, signal, socket, subprocess, sys, threading, time, urllib.request, webbrowser, zlib
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime
@@ -11,20 +11,35 @@ ROOT = Path(__file__).resolve().parent
 if __name__ == "__main__" and update.repair(ROOT):           # обновление оборвалось: вернули старые файлы, запускаемся заново уже с ними
     subprocess.Popen([sys.executable, *sys.argv], cwd=ROOT)
     sys.exit()
+
+
+def no_library(e):
+    """Под pythonw нет консоли: без этого окна программа молча бы не открылась."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, f"Не хватает библиотеки: {e.name}.\nОткрой start.bat в папке программы, он её поставит.", "Demo Lab", 0x50010)      # поверх окна с заставкой
+
+
+def heavy():
+    """Всё, что считает (numpy, pandas, scipy), грузится почти секунду. При запуске это делает prepare, пока на экране заставка."""
+    global chance, curve, duels, export, faceit, parse, patterns, pros, radar, replay
+    from demolab import chance, curve, duels, export, faceit, parse, patterns, pros, radar, replay
+
+
 try:
     from flask import Flask, Response, abort, jsonify, request, send_from_directory
     from werkzeug.serving import make_server
-    from demolab import chance, curve, duels, export, faceit, parse, patterns, pros, replay
     from demolab.shortcut import APP_ID
-except ImportError as e:                                     # под pythonw нет консоли: без этого окна программа молча бы не открылась
-    if __name__ == "__main__" and sys.platform == "win32":
-        import ctypes
-        ctypes.windll.user32.MessageBoxW(0, f"Не хватает библиотеки: {e.name}.\nОткрой start.bat в папке программы, он её поставит.", "Demo Lab", 0x10)
+except ImportError as e:
+    if __name__ == "__main__":
+        no_library(e)
     raise
+if __name__ != "__main__":                                   # процессы разбора и проверки: им всё нужно сразу
+    heavy()
 
 DEMOS, DATA, CONFIG = ROOT / "demos", ROOT / "data" / "matches", ROOT / "config.json"
 FACEIT_FILE, LOG, REPLAYS = ROOT / "data" / "faceit.json", ROOT / "data" / "log.txt", ROOT / "data" / "replays"
-DUELS = ROOT / "data" / "duels"
+DUELS, RADARS = ROOT / "data" / "duels", ROOT / "data" / "radars"
 ROOMS_FILE, ELO_FILE = ROOT / "data" / "rooms.json", ROOT / "data" / "elo.json"
 EXT = (".dem", ".zst", ".dem.gz", ".dem.bz2")
 PORT = int(os.environ.get("DEMO_LAB_PORT", 5077))
@@ -38,11 +53,16 @@ WORKERS = max(1, min(3, (os.cpu_count() or 2) // 4))
 app = Flask(__name__, static_folder=None)
 lock = threading.RLock()
 wake = threading.Event()
+ready = threading.Event()    # матчи прочитаны, первый отчёт посчитан. До этого окно показывает заставку
+if __name__ != "__main__":
+    ready.set()              # import app из проверок: там prepare никто не зовёт
 MATCHES, ERRORS, RUNNING, SIZES = {}, {}, {}, {}
 progress = dict(done=0)
 alive = dict(idle=0)
 fc = dict(busy=False, error="", data=None)
 up = dict(busy=False, error="", new=None, at=0)      # обновление программы: что нашли на GitHub
+PHOTOS, shooting = set(), threading.Lock()      # карты, фото которых уже искали в игре
+BASE, drawing = {}, threading.Lock()      # подложки карт: название -> (сколько матчей было, описание, картинки)
 ROOMS, ELO = {}, []          # комнаты матчей FACEIT (эло команд, шанс, уровни) и журнал твоего эло
 
 
@@ -81,6 +101,13 @@ def registry(path, name):
         return None
 
 
+def steams():
+    """Где может стоять Steam. Остальные его библиотеки радар найдёт сам."""
+    out = [registry(r"Software\Valve\Steam", "SteamPath")]
+    out += [Path(base) / lib for base in (os.environ.get("ProgramFiles(x86)"), "C:/", "D:/", "E:/") if base for lib in ("Steam", "SteamLibrary")]
+    return [Path(x) for x in out if x]
+
+
 def folders():
     """Папки, за которыми следим. Первая своя, остальные можно выключить в настройках."""
     c = config()
@@ -88,13 +115,7 @@ def folders():
     if c.get("watch", True):
         moved = registry(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders", "{374DE290-123F-4565-9164-39C4925E467B}")
         out.append(Path(moved) if moved else Path.home() / "Downloads")
-        steam = registry(r"Software\Valve\Steam", "SteamPath")
-        if steam:
-            out.append(Path(steam) / "steamapps/common/Counter-Strike Global Offensive/game/csgo/replays")
-        for base in (os.environ.get("ProgramFiles(x86)"), "C:/", "D:/", "E:/"):
-            if base:
-                for lib in ("Steam", "SteamLibrary"):
-                    out.append(Path(base) / lib / "steamapps/common/Counter-Strike Global Offensive/game/csgo/replays")
+        out += [s / radar.GAME / "replays" for s in steams()]
     out += [Path(x) for x in c.get("folders", [])]
     seen = {}
     for p in out:
@@ -397,6 +418,18 @@ def only_local():
     if request.method == "POST" and request.headers.get("X-Demo-Lab") != "1":
         abort(403)
     alive["idle"] = 0
+    if request.path.startswith("/api/") and request.path != "/api/quit" and not ready.is_set():
+        if request.path == "/api/status":                    # отвечаем сразу: по этому ответу нас узнаёт второй запуск, а окно включает заставку
+            return jsonify(app="closing" if alive.get("quit") else "demo-lab", build=str(BUILD), pid=os.getpid(), loading=True, motion=config().get("motion"),
+                           running=[], done=0, left=0, errors={}, matches=0, update=update_view())      # пустые поля: их ждёт страница, открытая ещё до обновления
+        if not ready.wait(120):
+            return jsonify(error="Программа ещё загружается."), 503
+
+
+@app.get("/api/ready")
+def is_ready():
+    """Отвечает, когда всё загрузилось: ждёт only_local."""
+    return jsonify(ok=ready.is_set())
 
 
 @app.get("/")
@@ -414,12 +447,12 @@ def status():
     left = len(waiting())          # то, что докачалось и ждёт очереди
     with lock:
         now = [os.path.basename(p) for p in RUNNING]
-    return jsonify(app="closing" if alive.get("quit") else "demo-lab", build=str(BUILD), pid=os.getpid(), running=now, done=progress["done"], left=left, errors=failed(), matches=len(MATCHES), update=update_view(),
+    return jsonify(app="closing" if alive.get("quit") else "demo-lab", build=str(BUILD), pid=os.getpid(), running=now, done=progress["done"], left=left, errors=failed(), matches=len(MATCHES), update=update_view(), motion=config().get("motion"),
                    stamp=f"{len(MATCHES)}-{progress['done']}-{(fc['data'] or {}).get('at')}-{fc['busy']}-{fc['error']}-{len(ROOMS)}")
 
 
-def chosen():
-    """Матчи и игрок с учётом фильтров из адреса."""
+def chosen(last_first=False):
+    """Матчи и игрок с учётом фильтров из адреса. last_first: последние N берём среди всех карт, а не на выбранной."""
     count, names = {}, {}
     for m in sorted(every(), key=lambda m: m["date"]):
         for s, p in m["players"].items():
@@ -428,9 +461,9 @@ def chosen():
     sid = request.args.get("player") or config().get("player")
     if count and sid not in count:
         sid = max(count, key=count.get)
-    ms = sorted((m for m in every() if sid in m["players"] and request.args.get("map", "") in ("", m["map"])), key=lambda m: m["date"])
-    last = request.args.get("last", type=int)
-    return sid, ms[-last:] if last else ms, count, names
+    ms = sorted((m for m in every() if sid in m["players"]), key=lambda m: m["date"])
+    last, here = request.args.get("last", type=int) or 0, lambda ms: [m for m in ms if request.args.get("map", "") in ("", m["map"])]  # noqa: E731
+    return sid, here(ms[-last:]) if last_first else here(ms)[-last:], count, names
 
 
 REPORTS = {}                 # готовые отчёты: считаются почти секунду, а нужны при каждом переключении вкладок
@@ -488,7 +521,8 @@ def find_patterns(sid, ms):
             plants = {i: d["plants"] for i, d in data.items()}
             T = duels.table(ms, data)
             found = duels.find(T, ms, sid) if T else duels.EMPTY
-            PATTERNS.update(key=key, value=dict(found, total=len(ms), have=sum(m["id"] in data for m in ms), dear=chance.dear(chance.model(every(), plants), ms, plants, sid), trades=chance.trades(every(), ms, sid)))
+            b = chance.model(every(), plants)
+            PATTERNS.update(key=key, value=dict(found, total=len(ms), have=sum(m["id"] in data for m in ms), dear=chance.dear(b, ms, plants, sid), deaths=chance.deaths(b, ms, plants, sid), trades=chance.trades(every(), ms, sid)))
         return PATTERNS["value"]
 
 
@@ -509,7 +543,7 @@ def get_pros():
 @app.get("/api/map")
 def get_map():
     """Точки смертей и киллов + силуэт карты, собранный из того, где вообще ходили игроки."""
-    sid, ms, *_ = chosen()
+    sid, ms, *_ = chosen(last_first=True)                    # как в таблице карт на том же экране
     side = request.args.get("side")
     pts = []
     for m in ms:
@@ -522,7 +556,7 @@ def get_map():
                 pts.append(dict(patterns.moment(m, k), dead=dead, pos=k["vpos"] if dead else k["apos"], foe=k["apos"] if dead else k["vpos"],
                                 place=k["place"] if dead else k["aplace"], who=who, weapon=k["weapon"], hs=k["hs"], traded=k["traded"],
                                 opening=k["opening"], alive=[k["alive_v"], k["alive_a"]]))
-    return jsonify(cells=cells_of(request.args.get("map")), points=pts, places=patterns.places(ms, sid, side or None))
+    return jsonify(radar=base_view(request.args.get("map")), points=pts, places=patterns.places(ms, sid, side or None))
 
 
 @app.get("/api/match")
@@ -557,12 +591,54 @@ def get_replay():
     data = replay.load(REPLAYS, m["id"])
     if not data or len(data["rounds"]) != len(m["rounds"]):
         return jsonify(missing=True)
-    return jsonify(dict(patterns.replay_view(m, sid, data, r), rounds=len(m["rounds"]), cells=cells_of(m["map"])))
+    return jsonify(dict(patterns.replay_view(m, sid, data, r), rounds=len(m["rounds"]), radar=base_view(m["map"])))
 
 
 def cells_of(name):
     """Силуэт карты: где вообще ходили игроки во всех матчах."""
     return [list(c) for c in {tuple(c) for m in every() if m["map"] == name for c in m["cells"]}]
+
+
+def base_of(name):
+    """Подложка карты: (описание, картинки) или None. Из игры собираем один раз, по клеткам пересобираем, когда прибавились матчи."""
+    n = sum(m["map"] == name for m in every())
+    if not n:                                                # название приходит из адреса: незнакомое дальше не пускаем
+        return None
+    with drawing:
+        old = BASE.get(name)
+        if not old or not (old[1] and old[1][0]["valve"]) and old[0] != n:
+            old = BASE[name] = (n, radar.get(RADARS, name, steams(), lambda: cells_of(name)))
+        return old[1]
+
+
+def base_view(name):
+    b = base_of(name)
+    return b and dict(b[0], map=name, tag=format(zlib.crc32(b"".join(b[1].values())), "x"))
+
+
+@app.get("/api/radar.png")
+def get_radar():
+    b = base_of(request.args.get("map"))
+    image = b and b[1].get(request.args.get("kind")) or abort(404)
+    return Response(image, mimetype="image/png", headers={"Cache-Control": "private, max-age=604800" if request.args.get("tag") else "no-cache"})      # с tag в адресе новая картинка придёт по новому адресу
+
+
+@app.get("/api/mapart")
+def get_mapart():
+    """Фото или значок карты из установленной игры. Нет игры или картинки: 404, окно покажет силуэт."""
+    name, kind, names = request.args.get("map"), request.args.get("kind"), {m["map"] for m in every()}
+    if name not in names or kind not in radar.ART:           # название из адреса: незнакомое дальше не пускаем
+        abort(404)
+    with shooting:
+        if not names <= PHOTOS:
+            radar.photos(RADARS, names, steams())
+            PHOTOS.update(names)
+    ext = radar.ART[kind][1]
+    try:
+        image = (RADARS / f"{Path(name).name}-{kind}.{ext}").read_bytes()
+    except OSError:
+        abort(404)
+    return Response(image, mimetype="image/svg+xml" if ext == "svg" else "image/png", headers={"Cache-Control": "private, max-age=86400", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
 
 
 @app.get("/api/lab")
@@ -587,7 +663,7 @@ def get_export():
 def get_settings():
     c = config()
     return jsonify(watch=c.get("watch", True), folders=c.get("folders", []), active=[str(p) for p in folders()], key=bool(c.get("faceit_key")),
-                   updates=c.get("updates", True), update=update_view())
+                   updates=c.get("updates", True), update=update_view(), motion=c.get("motion"))
 
 
 @app.post("/api/settings")
@@ -597,6 +673,8 @@ def set_settings():
         set_config(watch=bool(q["watch"]))
     if "updates" in q:
         set_config(updates=bool(q["updates"]))
+    if "motion" in q:                                        # анимация: пока не трогали, слушаемся настройки Windows
+        set_config(motion=bool(q["motion"]))
     if "net_change" in q:                                    # когда поменял настройку сети в CS2; пусто = убрать отметку
         try:
             when = q["net_change"] and datetime.strptime(str(q["net_change"])[:16].replace("T", " "), "%Y-%m-%d %H:%M").strftime("%Y-%m-%d %H:%M")
@@ -776,7 +854,7 @@ def open_window(opened, guest=False):
             raise RuntimeError("в Windows нет WebView2")
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)      # свой значок на панели задач, а не питона
         webview.settings["ALLOW_DOWNLOADS"] = True           # кнопка «Файл для Claude»
-        w = webview.create_window(TITLE, URL, width=1280, height=900, min_size=(700, 500), background_color="#0b0b0b", text_select=True, zoomable=True)
+        w = webview.create_window(TITLE, URL, width=1280, height=900, min_size=(700, 500), background_color="#0a0f11", text_select=True, zoomable=True)
 
         def allow_mouse(sender, args):                       # меню правой кнопкой («Вставить») и Ctrl с плюсом: pywebview их выключает
             if args.IsSuccess:
@@ -848,7 +926,33 @@ def tell(text):
     logging.error(text)
     if sys.platform == "win32":
         import ctypes
-        ctypes.windll.user32.MessageBoxW(0, text, TITLE, 0x10)
+        ctypes.windll.user32.MessageBoxW(0, text, TITLE, 0x50010)      # поверх окна с заставкой
+
+
+def prepare():
+    """Загрузка под заставкой: библиотеки, матчи, первый отчёт. Потом запускаем фоновую работу."""
+    try:
+        heavy()
+        parse.clean_temp()
+        load()
+    except ImportError as e:
+        logging.exception("не запустилось")
+        no_library(e)
+        os._exit(1)
+    except Exception as e:
+        logging.exception("не запустилось")
+        tell(f"Demo Lab не запустился: {e}\nПодробности в data/log.txt")
+        os._exit(1)
+    try:
+        with app.test_request_context("/api/report"):        # считаем заранее, чтобы окно получило его сразу
+            sid, ms, count, _ = chosen()
+            if count:
+                make_report(sid, ms)
+    except Exception:
+        logging.exception("первый отчёт")                     # не страшно: окно спросит ещё раз и покажет ошибку
+    ready.set()
+    for f in (watcher, faceit_loop, update_loop, nap):
+        threading.Thread(target=f, daemon=True).start()
 
 
 def main():
@@ -875,11 +979,9 @@ def main():
             tell(f"Порт {PORT} занят другой программой. Закрой её или перезагрузи компьютер и запусти Demo Lab снова.")
             return
         time.sleep(.5)
-    parse.clean_temp()
-    load()
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     server = make_server("127.0.0.1", PORT, app, threaded=True)
-    for f in (server.serve_forever, watcher, faceit_loop, update_loop, nap):
+    for f in (server.serve_forever, prepare):
         threading.Thread(target=f, daemon=True).start()
     print(f"Demo Lab: {URL}")
     if window:

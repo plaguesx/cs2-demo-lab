@@ -7,42 +7,40 @@
 <link rel="icon" href="/web/icon.png">
 <link rel="stylesheet" href="/web/style.css">
 </head>
-<body>
-<aside>
+<body class="boot">
+<div id="splash" hidden>
+  <div class="stage"></div>
+  <div class="words"><b>Demo Lab</b><span>Загружаю матчи…</span></div>
+</div>
+<header>
   <div class="logo"><img src="/web/icon.png" alt="" width="28" height="28">Demo Lab</div>
   <nav id="tabs">
     <button data-tab="home">Обзор</button>
     <button data-tab="patterns">Паттерны</button>
     <button data-tab="micro">Микра</button>
-    <button data-tab="pros">Профи</button>
     <button data-tab="maps">Карты</button>
-    <button data-tab="map">Места</button>
     <button data-tab="matches">Матчи</button>
-    <button data-tab="lab">Проверка формул</button>
     <button data-tab="settings">Настройки</button>
   </nav>
-  <div class="foot">
-    <button id="pick">Добавить демки</button>
-    <button id="export" class="main" title="Скачать всю стату одним файлом, чтобы скинуть Claude" hidden>Файл для Claude</button>
-    <input id="file" type="file" multiple accept=".dem,.zst,.gz,.bz2" hidden>
-  </div>
-</aside>
+  <div id="who" hidden><select id="player" aria-label="Игрок"></select><button id="me" hidden>Это я</button></div>
+  <button id="pick">Добавить демки</button>
+  <input id="file" type="file" multiple accept=".dem,.zst,.gz,.bz2" hidden>
+</header>
 <section>
   <div id="busy" hidden></div>
   <div id="update" hidden></div>
   <div id="filters">
-    <label>Игрок <select id="player"></select></label>
-    <button id="me" hidden>Это я</button>
     <label id="mapbox">Карта <select id="mapsel"></select></label>
     <label id="lastbox">Матчи <select id="last">
       <option value="">все</option><option value="5">последние 5</option><option value="10">последние 10</option><option value="20">последние 20</option>
     </select></label>
     <span id="rough"></span>
+    <button id="export" class="link" title="Вся стата одним файлом, чтобы скинуть Claude" hidden>Файл для Claude</button>
   </div>
   <main id="view"></main>
 </section>
 <div id="tip" hidden></div>
-<div id="drop" hidden>Отпускай, разберу 🔍</div>
+<div id="drop" hidden>Отпусти файлы, чтобы добавить демки</div>
 <dialog id="replay" aria-label="Просмотр раунда"></dialog>
 <script src="/web/app.js"></script>
 <script src="/web/replay.js"></script>

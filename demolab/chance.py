@@ -85,6 +85,16 @@ def dear(b, ms, plants, s, last=10, top=8):
     return sorted(out, key=lambda q: q["chance"][1] - q["chance"][0])[:top]
 
 
+def deaths(b, ms, plants, s):
+    """Каждая смерть игрока для списка раундов: матч -> тик -> место, живые, оружие, метры, голова, шанс до и после (None, если не посчитать)."""
+    out = {}
+    for m in ms:
+        price = costs(b, m, plants.get(m["id"]), s)
+        out[m["id"]] = {k["tick"]: dict(place=k["place"], alive=[k["alive_v"], k["alive_a"]], weapon=k["weapon"], dist=k.get("dist"), hs=k["hs"], chance=price.get((k["round"], k["tick"])))
+                        for k in m["kills"] if k["victim"] == s and k["enemy"]}
+    return out
+
+
 def trades(matches, ms, s):
     """Почему тебя разменивают или нет: дело в том, где ты умираешь, или в тиммейтах."""
     def rows(source, ok):
